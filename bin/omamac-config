@@ -1,0 +1,33 @@
+#!/bin/bash
+# Locks or unlocks the Hammerspoon config (~/.config/hammerspoon).
+#
+# Hammerspoon can control the whole Mac, and it runs whatever these files say.
+# Locked, the files and the folder are read-only and flagged "user immutable",
+# so nothing can change, replace, add or rename them without first running
+# `omamac-config unlock`. It is a deliberate extra step, not a guarantee:
+# a program running as you could run the unlock itself.
+#
+#   omamac-config status    show whether the config is locked
+#   omamac-config unlock    allow edits
+#   omamac-config lock      make it read-only again
+#
+# After editing: lock, then press Super+Ctrl+R (or use Hammerspoon's menu bar
+# icon > Reload Config). The config no longer reloads by itself.
+DIR="$HOME/.config/hammerspoon"
+
+locked() { ls -ldO "$DIR/init.lua" 2>/dev/null | grep -q uchg; }
+
+case "${1:-status}" in
+  lock)
+    chmod -R a-w "$DIR" && chflags -R uchg "$DIR" && echo "Locked: $DIR"
+    ;;
+  unlock)
+    chflags -R nouchg "$DIR" && chmod -R u+w "$DIR" && echo "Unlocked: $DIR (run 'omamac-config lock' when done)"
+    ;;
+  status)
+    if locked; then echo "locked"; else echo "UNLOCKED"; fi
+    ;;
+  *)
+    echo "Usage: omamac-config [status|lock|unlock]"; exit 2
+    ;;
+esac

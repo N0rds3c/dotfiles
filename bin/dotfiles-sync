@@ -1,0 +1,50 @@
+#!/bin/bash
+# Copies this Mac's Omamac setup into the dotfiles repo and commits it. The repo
+# is wherever install.sh last ran from (it notes that in ~/.config/omamac/repo),
+# or $DOTFILES if set, or ~/dotfiles.
+set -e
+D="${DOTFILES:-}"
+[ -z "$D" ] && [ -f "$HOME/.config/omamac/repo" ] && D="$(cat "$HOME/.config/omamac/repo")"
+[ -d "$D" ] || D="$HOME/dotfiles"
+mkdir -p "$D/config" "$D/bin"
+cd "$D"
+[ -d .git ] || git init -q
+
+[ -f "$HOME/.zshrc" ] && cp "$HOME/.zshrc" "$D/zshrc"
+[ -f "$HOME/.config/starship.toml" ] && cp "$HOME/.config/starship.toml" "$D/config/starship.toml"
+
+for f in dotfiles-sync omamac-config; do
+  [ -f "$HOME/.local/bin/$f" ] && cp "$HOME/.local/bin/$f" "$D/bin/"
+done
+
+chmod -R u+w "$D/config" 2>/dev/null || true      # copies of locked files arrive read-only
+for d in ghostty nvim tmux hammerspoon; do
+  if [ -d "$HOME/.config/$d" ]; then
+    rsync -a --delete --exclude .git --exclude automatic_backups \
+      --exclude '*.before-*' \
+      "$HOME/.config/$d" "$D/config/"
+  fi
+done
+
+chmod -R u+w "$D/config" 2>/dev/null || true
+git add -A
+# Configs only: refuse to save anything that looks like a password, key or token.
+if command -v gitleaks >/dev/null 2>&1; then
+  if ! gitleaks protect --staged --no-banner --redact >/dev/null 2>&1; then
+    git reset -q
+    echo "Stopped: something that looks like a secret is in the files to be saved."
+    echo "Nothing was committed. To see what: git add -A && gitleaks protect --staged --verbose"
+    exit 1
+  fi
+else
+  echo "Note: gitleaks is not installed, so the files were not scanned for secrets."
+fi
+if git diff --cached --quiet; then
+  echo "Nothing changed."
+else
+  git commit -q -m "Update dotfiles $(date +%F)"
+  echo "Saved to $D"
+fi
+if git remote get-url origin >/dev/null 2>&1; then
+  git push -q -u origin HEAD && echo "Pushed $(git branch --show-current)." || echo "Saved locally, but the push to GitHub failed."
+fi
