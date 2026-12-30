@@ -1,0 +1,63 @@
+# Runs on every pull request and on every merge to the default branch.
+# The job is named "ci" in every repo so a ruleset can require one check name.
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  ci:
+    name: ci
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Detect project type
+        id: detect
+        run: |
+          if [ -f package.json ]; then echo "node=true" >> "$GITHUB_OUTPUT"; else echo "node=false" >> "$GITHUB_OUTPUT"; fi
+          if [ -f pnpm-lock.yaml ]; then echo "pm=pnpm" >> "$GITHUB_OUTPUT"
+          elif [ -f yarn.lock ]; then echo "pm=yarn" >> "$GITHUB_OUTPUT"
+          else echo "pm=npm" >> "$GITHUB_OUTPUT"; fi
+          if [ -f .nvmrc ]; then echo "node_version=$(cat .nvmrc)" >> "$GITHUB_OUTPUT"; else echo "node_version=22" >> "$GITHUB_OUTPUT"; fi
+
+      - name: No app code yet
+        if: steps.detect.outputs.node != 'true'
+        run: echo "No package.json found. Nothing to build yet."
+
+      - name: Set up Node
+        if: steps.detect.outputs.node == 'true'
+        uses: actions/setup-node@v5
+        with:
+          node-version: ${{ steps.detect.outputs.node_version }}
+
+      - name: Install dependencies
+        if: steps.detect.outputs.node == 'true'
+        env:
+          PM: ${{ steps.detect.outputs.pm }}
+        run: |
+          corepack enable
+          case "$PM" in
+            pnpm) pnpm install --frozen-lockfile ;;
+            yarn) yarn install ;;
+            npm) if [ -f package-lock.json ]; then npm ci; else npm install; fi ;;
+          esac
+
+      - name: Lint, test, build
+        if: steps.detect.outputs.node == 'true'
+        env:
+          PM: ${{ steps.detect.outputs.pm }}
+        run: |
+          has_script() { node -e "process.exit(require('./package.json').scripts?.['$1'] ? 0 : 1)"; }
+          for s in lint typecheck test build; do
+            if has_script "$s"; then echo "::group::$s"; $PM run "$s"; echo "::endgroup::"; else echo "No '$s' script, skipping."; fi
+          done
