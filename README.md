@@ -107,7 +107,7 @@ have to be at `~/dotfiles`.
 Saving commits on any Mac, but only a Mac signed in to GitHub as the repo's owner
 can push. Elsewhere it says the push failed and keeps the commit locally.
 
-Pull requests and issues are turned off for this repo.
+Issues are turned off for this repo, and only the owner can open pull requests.
 
 ## What's here
 
