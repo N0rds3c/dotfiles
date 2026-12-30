@@ -150,6 +150,25 @@ find_brew() {
   command -v brew >/dev/null 2>&1
 }
 
+# Homebrew belongs to one macOS account. On a Mac with several accounts, another
+# account can run what Homebrew has installed but can't install or update
+# anything. Sets BREW_SHARED and the owner's name when that is the case here.
+BREW_SHARED=0; BREW_OWNER=""
+brew_ready() {
+  PREFIX="$(brew --prefix)"
+  if [ -d "$PREFIX/Cellar" ] && [ ! -w "$PREFIX/Cellar" ]; then
+    BREW_SHARED=1
+    BREW_OWNER="$(stat -f %Su "$PREFIX/Cellar" 2>/dev/null)"
+    # tfenv keeps its Terraform versions inside Homebrew: give this account its own place
+    export TFENV_CONFIG_DIR="$HOME/.config/tfenv"
+  fi
+  [ -d "$HOME/.config/tfenv" ] && export TFENV_CONFIG_DIR="$HOME/.config/tfenv"
+  return 0
+}
+# Asked of the folders, not of brew: quicker, and it works when Homebrew is another account's.
+have_cask()    { [ -d "$PREFIX/Caskroom/$1" ]; }
+have_formula() { [ -d "$PREFIX/Cellar/${1##*/}" ]; }
+
 # Homebrew's own installer refuses Intel Macs, so this sets it up the way its
 # documentation describes for a manual install. Homebrew still runs on Intel and
 # installs apps normally, but plans to stop in or after September 2027.
@@ -228,6 +247,8 @@ if [ "$CHECK" = 1 ]; then
   HAVE_BREW=0
   if find_brew; then
     HAVE_BREW=1; ok "found at $(brew --prefix), the right one for $CHIP_NAME"
+    brew_ready
+    [ "$BREW_SHARED" = 1 ] && ok "it belongs to the account '$BREW_OWNER': this account uses what is installed, and can't add to it"
   elif [ -x /usr/local/bin/brew ]; then
     bad "only an Intel Homebrew (/usr/local) is installed; this Mac needs the one in $BREW_HOME"
   else
@@ -393,15 +414,23 @@ if ! find_brew; then
   fi
 fi
 find_brew || { echo "Homebrew for $CHIP_NAME is not available in $BREW_HOME. Stopping."; exit 1; }
-PREFIX="$(brew --prefix)"
+brew_ready
 grep -q 'brew shellenv' "$HOME/.zprofile" 2>/dev/null || echo "eval \"\$($PREFIX/bin/brew shellenv)\"" >> "$HOME/.zprofile"
 note "Using Homebrew at $PREFIX"
+if [ "$BREW_SHARED" = 1 ]; then
+  note "It belongs to the account '$BREW_OWNER', and this account can't change it:"
+  note "using what is already installed. Anything missing has to be installed"
+  note "from that account (the commands are listed at the end)."
+fi
+BREW_TODO=()                                         # for the Homebrew owner to run
 
 # ---------- 2. Packages ----------
 say "Apps"
 for cask in "${CASKS[@]}"; do
-  if brew list --cask "$cask" >/dev/null 2>&1; then
+  if have_cask "$cask"; then
     note "$cask already installed"
+  elif [ "$BREW_SHARED" = 1 ]; then
+    fail "app $cask is not installed"; BREW_TODO+=("brew install --cask $cask")
   else
     note "installing $cask"
     brew install --cask "$cask" >/dev/null 2>&1 || brew install --cask --adopt "$cask" >/dev/null 2>&1 || fail "app $cask"
@@ -410,8 +439,10 @@ done
 
 say "Command-line tools"
 for formula in "${FORMULAS[@]}"; do
-  if brew list "${formula##*/}" >/dev/null 2>&1; then
+  if have_formula "$formula"; then
     note "$formula already installed"
+  elif [ "$BREW_SHARED" = 1 ]; then
+    fail "tool $formula is not installed"; BREW_TODO+=("brew install $formula")
   else
     note "installing $formula"
     brew install "$formula" >/dev/null 2>&1 || fail "tool $formula"
@@ -439,7 +470,8 @@ if [ ${#CORE_CRATES[@]} -gt 0 ]; then
 fi
 if [ ${#OPTIONAL_FORMULAS[@]} -gt 0 ]; then
   for formula in "${OPTIONAL_FORMULAS[@]}"; do
-    brew list "$formula" >/dev/null 2>&1 && continue
+    have_formula "$formula" && continue
+    [ "$BREW_SHARED" = 1 ] && { BREW_TODO+=("brew install $formula"); continue; }
     note "trying $formula (Homebrew may have to compile it, or may not manage)"
     brew install "$formula" >/dev/null 2>&1 || fail "optional tool $formula (no ready-made Intel build)"
   done
@@ -563,8 +595,13 @@ if [ "$APPS" = 1 ]; then
     grep -E "$INTEL_BREWFILE" "$REPO/Brewfile" > "$BUNDLE"
     note "Intel: only the apps and tfenv come from the Brewfile"
   fi
-  HOMEBREW_CASK_OPTS="${HOMEBREW_CASK_OPTS:+$HOMEBREW_CASK_OPTS }--adopt" \
-    brew bundle --file "$BUNDLE" || fail "some Brewfile items (see above)"
+  if [ "$BREW_SHARED" = 1 ]; then
+    note "skipped: Homebrew belongs to '$BREW_OWNER' (see the end for what to run there)"
+    BREW_TODO+=("brew bundle --file <a copy of this repo>/Brewfile")
+  else
+    HOMEBREW_CASK_OPTS="${HOMEBREW_CASK_OPTS:+$HOMEBREW_CASK_OPTS }--adopt" \
+      brew bundle --file "$BUNDLE" || fail "some Brewfile items (see above)"
+  fi
 
   # ---------- 7. Developer toolchains ----------
   say "Developer toolchains"
@@ -605,6 +642,7 @@ if [ "$APPS" = 1 ]; then
       note "Terraform $TERRAFORM_VERSION already installed"
     else
       note "installing Terraform $TERRAFORM_VERSION"
+      [ -n "${TFENV_CONFIG_DIR-}" ] && mkdir -p "$TFENV_CONFIG_DIR"
       { tfenv install "$TERRAFORM_VERSION" && tfenv use "$TERRAFORM_VERSION"; } >/dev/null 2>&1 || fail "Terraform $TERRAFORM_VERSION"
     fi
   else
@@ -627,8 +665,8 @@ fi
 
 # ---------- Done ----------
 OLD=()
-for old in "${OLD_CASKS[@]}"; do brew list --cask "$old" >/dev/null 2>&1 && OLD+=("$old"); done
-for old in "${OLD_FORMULAS[@]}"; do brew list "$old" >/dev/null 2>&1 && OLD+=("$old"); done
+for old in "${OLD_CASKS[@]}"; do have_cask "$old" && OLD+=("$old"); done
+for old in "${OLD_FORMULAS[@]}"; do have_formula "$old" && OLD+=("$old"); done
 
 say "Finished"
 if [ ${#OLD[@]} -gt 0 ]; then
@@ -639,6 +677,13 @@ fi
 if [ ${#FAILED[@]} -gt 0 ]; then
   echo "These steps had problems:"
   for item in "${FAILED[@]}"; do echo "  - $item"; done
+  echo
+fi
+if [ ${#BREW_TODO[@]} -gt 0 ]; then
+  echo "Homebrew on this Mac belongs to the account '$BREW_OWNER'. To install what is"
+  echo "missing, sign in to that account and run:"
+  for item in "${BREW_TODO[@]}"; do echo "  $item"; done
+  echo "(the repo: git clone https://github.com/N0rds3c/dotfiles)"
   echo
 fi
 if [ "$CHIP" = intel ]; then

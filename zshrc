@@ -8,6 +8,9 @@ export PATH="$HOME/.local/bin:$PATH"
 command -v starship >/dev/null 2>&1 && eval "$(starship init zsh)"
 command -v zoxide   >/dev/null 2>&1 && eval "$(zoxide init zsh)"
 command -v mise     >/dev/null 2>&1 && eval "$(mise activate zsh)"
+# Terraform versions in this account's own folder, when install.sh set one up
+# (it does where Homebrew belongs to another macOS account)
+[ -d "$HOME/.config/tfenv" ] && export TFENV_CONFIG_DIR="$HOME/.config/tfenv"
 command -v eza      >/dev/null 2>&1 && alias ls='eza -lh --group-directories-first --icons=auto'
 alias lg='lazygit'
 
